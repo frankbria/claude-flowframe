@@ -1,241 +1,136 @@
 # Claude FlowFrame
 
+[![License: MIT](https://img.shields.io/github/license/frankbria/claude-flowframe)](LICENSE)
 [![Follow on X](https://img.shields.io/twitter/follow/FrankBria18044?style=social)](https://x.com/FrankBria18044)
 
-**Minimal agentic orchestration framework for Claude Code workflows**
+> A small CLI for scripted AI workflows: namespaced key-value state in JSON files, and
+> lifecycle hooks that run your own scripts.
 
-Claude FlowFrame is a lightweight, focused tool that provides just the essential orchestration capabilities needed for automated AI workflows. Unlike full-featured platforms, FlowFrame does only what's necessary: memory management, swarm coordination, and lifecycle hooks.
+FlowFrame is for people who drive Claude Code from shell scripts and want somewhere to keep
+state between steps (the prompt, the issue ID, a result) and a fixed place to hang pre-task,
+post-task and session-end scripts. It needs no API key and no server: everything lives in
+`~/.claude-flowframe/`.
 
-## Features
+**Status: early prototype (v0.1.0).** Memory and hooks work. The `swarm` commands are a
+placeholder: they record a task file per agent role and report `completed`, but no agents
+are started (see [Swarm commands](#swarm-commands)).
 
-- 🧠 **Simple Memory System**: Key-value storage with namespaces for workflow state
-- 🐝 **Swarm Orchestration**: Coordinate multiple AI agents via Claude Code
-- 🪝 **Lifecycle Hooks**: Pre/post-task callbacks for automation
-- 📦 **Zero Dependencies**: Minimal footprint, maximum portability
-- 🎯 **MCP-First Design**: Leverages Claude Code's Task tool via MCP servers
-
-## What FlowFrame Is NOT
-
-- ❌ No vector databases or semantic search
-- ❌ No web UI or dashboard
-- ❌ No 100+ tools or enterprise features
-- ❌ No custom agent implementations
-- ❌ No neural training or learning systems
-
-FlowFrame delegates all agent work to Claude Code and provides only the glue layer for orchestration.
-
-## Installation
-
-### From Source
-
-```bash
-cd ~/projects/claude-flowframe
-pip install -e .
+```text
+$ claude-flowframe memory store "issue-123/prompt" "Build REST API" --namespace workflow --metadata '{"issue_id": "123"}'
+Stored: issue-123/prompt in namespace 'workflow'
+$ claude-flowframe memory query "issue-123/prompt" --namespace workflow
+Build REST API
+$ claude-flowframe memory list --namespace workflow
+Keys in 'workflow':
+  - issue-123/prompt
 ```
 
-### Using uv (recommended)
+## Quick start
+
+Python 3.10 or later. It isn't on PyPI, so install from a clone:
 
 ```bash
-cd ~/projects/claude-flowframe
-uv pip install -e .
+git clone https://github.com/frankbria/claude-flowframe.git
+cd claude-flowframe
+uv tool install .          # or: pip install .
+claude-flowframe --help
 ```
 
-## Quick Start
+It depends on click, pydantic and rich.
 
-### Memory Operations
+## Memory
+
+Each entry is a JSON file holding the key, the value, the namespace and optional metadata.
 
 ```bash
-# Store workflow state
-claude-flowframe memory store "workflow/issue-123/prompt" "Build REST API" \
-  --namespace workflow \
-  --metadata '{"issue_id": "123", "timestamp": "2025-12-26"}'
-
-# Query stored values
-claude-flowframe memory query "workflow/issue-123/prompt" --namespace workflow
-
-# List all keys in namespace
-claude-flowframe memory list --namespace workflow
-
-# Delete a key
-claude-flowframe memory delete "workflow/issue-123/prompt" --namespace workflow
+claude-flowframe memory store KEY VALUE [--namespace NS] [--metadata JSON]
+claude-flowframe memory query KEY [--namespace NS] [--format text|json]
+claude-flowframe memory list [--namespace NS]
+claude-flowframe memory delete KEY [--namespace NS]
 ```
 
-### Swarm Orchestration
+- The namespace defaults to `default`. A namespace with `/` in it becomes nested folders.
+- The file name is the key with `/` replaced by `_`, so `a/b` and `a_b` are the same entry.
+- `query` exits 1 when the key isn't found, so scripts can test for it. `delete` of a
+  missing key prints a warning and exits 0.
+- `store` overwrites an existing key. It writes a temporary file, then renames it.
+
+From Python, `claude_flowframe.memory.MemoryManager` offers the same operations plus
+`get_metadata()`.
+
+## Hooks
 
 ```bash
-# Initialize a swarm
-claude-flowframe swarm init \
-  --topology hierarchical \
-  --max-agents 5 \
-  --namespace "workflow/issue-123"
-
-# Spawn agents to execute a task
-claude-flowframe swarm spawn \
-  --objective "Implement user authentication API" \
-  --strategy development \
-  --agents "coder,tester,reviewer" \
-  --namespace "workflow/issue-123"
-
-# Check swarm status
-claude-flowframe swarm status --namespace "workflow/issue-123" --json
+claude-flowframe hooks pre-task --description TEXT --session-id ID
+claude-flowframe hooks post-task --task-id ID [--export-metrics]
+claude-flowframe hooks session-end --session-id ID [--export-metrics]
 ```
 
-### Lifecycle Hooks
+Each command writes a record to `~/.claude-flowframe/hooks/logs/<id>_<hook>.json`, then
+runs `~/.claude-flowframe/hooks/<hook>.sh` if that file exists:
 
 ```bash
-# Execute pre-task hook
-claude-flowframe hooks pre-task \
-  --description "Implement: issue-123" \
-  --session-id "workflow/issue-123"
-
-# Execute post-task hook
-claude-flowframe hooks post-task \
-  --task-id "workflow/issue-123" \
-  --export-metrics
-
-# Execute session-end hook
-claude-flowframe hooks session-end \
-  --session-id "workflow/issue-123" \
-  --export-metrics
-```
-
-## Custom Hook Scripts
-
-You can add custom bash scripts to execute during lifecycle events:
-
-```bash
-# Create hooks directory
 mkdir -p ~/.claude-flowframe/hooks
+# noclobber makes the redirect fail instead of replacing a pre-task.sh you already have
+( set -o noclobber
+  printf '#!/bin/bash\necho "starting $CLAUDE_FLOWFRAME_SESSION_ID" >> /tmp/flowframe.log\n' \
+    > ~/.claude-flowframe/hooks/pre-task.sh ) && chmod +x ~/.claude-flowframe/hooks/pre-task.sh
 
-# Add pre-task hook (runs before task execution)
-cat > ~/.claude-flowframe/hooks/pre-task.sh << 'EOF'
-#!/bin/bash
-echo "Pre-task hook: $CLAUDE_FLOWFRAME_SESSION_ID"
-# Add custom logic here (linting, checks, etc.)
-EOF
-
-# Add post-task hook (runs after task completion)
-cat > ~/.claude-flowframe/hooks/post-task.sh << 'EOF'
-#!/bin/bash
-echo "Post-task hook: $CLAUDE_FLOWFRAME_SESSION_ID"
-# Add custom logic here (formatting, metrics, etc.)
-EOF
-
-# Make scripts executable
-chmod +x ~/.claude-flowframe/hooks/*.sh
+claude-flowframe hooks pre-task --description "Implement issue 123" --session-id issue-123
 ```
 
-## Architecture
+What to know about hook scripts:
 
-```
-~/.claude-flowframe/
-├── memory/
-│   └── {namespace}/
-│       └── {key}.json
-├── swarms/
-│   └── {namespace}/
-│       ├── config.json
-│       ├── status.json
-│       └── task_*.txt
-└── hooks/
-    ├── pre-task.sh
-    ├── post-task.sh
-    ├── session-end.sh
-    └── logs/
-```
+- **The environment is replaced, not extended.** A script sees only
+  `CLAUDE_FLOWFRAME_SESSION_ID` and `CLAUDE_FLOWFRAME_EXPORT_METRICS` (`True` or `False`).
+  `HOME` is empty and `PATH` falls back to the system default, so tools in `~/.local/bin`,
+  a virtualenv or nvm aren't found unless you use full paths. It runs in the folder you ran
+  `claude-flowframe` from.
+- Output is captured and not shown. If the script exits non-zero, its exit code and output
+  go to `hooks/logs/error_<id>.txt`, and the command still prints "executed" and exits 0.
+- The script must be executable. If it isn't, the command fails with a Python traceback.
+- `--export-metrics` only sets the environment variable. FlowFrame collects no metrics itself.
+- **Don't use `/` in a session or task ID.** The log path then points into a folder that
+  doesn't exist, and the command fails with `FileNotFoundError`.
 
-## Integration with Workflows
-
-FlowFrame is designed to integrate with automated workflows like the traycer-workflow.sh script:
+## Swarm commands
 
 ```bash
-#!/bin/bash
-# Example workflow integration
-
-ISSUE_ID="cf-123"
-NAMESPACE="workflow/${ISSUE_ID}"
-
-# Phase 1: Store workflow context
-claude-flowframe memory store "${NAMESPACE}/prompt" "$TRAYCER_PROMPT" \
-  --namespace workflow
-
-# Phase 2: Initialize and spawn swarm
-claude-flowframe swarm init --topology mesh --max-agents 5 --namespace "$NAMESPACE"
-claude-flowframe hooks pre-task --description "Implement: ${ISSUE_ID}" --session-id "$NAMESPACE"
-
-claude-flowframe swarm spawn \
-  --objective "$TRAYCER_PROMPT" \
-  --strategy development \
-  --agents "coder,tester,reviewer" \
-  --namespace "$NAMESPACE"
-
-# Phase 3: Check status
-while true; do
-  STATUS=$(claude-flowframe swarm status --namespace "$NAMESPACE" --json | jq -r '.status')
-  [[ "$STATUS" == "completed" ]] && break
-  sleep 10
-done
-
-# Phase 4: Cleanup
-claude-flowframe hooks session-end --session-id "$NAMESPACE" --export-metrics
+claude-flowframe swarm init --namespace NS [--topology hierarchical|mesh|auto] [--max-agents N]
+claude-flowframe swarm spawn --namespace NS --objective TEXT --agents coder,tester [--strategy S] [--parallel]
+claude-flowframe swarm status --namespace NS [--json]
 ```
+
+These keep a swarm's configuration and status under `~/.claude-flowframe/swarms/<NS>/`.
+`spawn` writes one `task_<n>_<role>.txt` per role (marked `Status: pending`) and then sets
+the swarm's status to `completed`. It doesn't start Claude Code or any other agent.
+`--topology`, `--max-agents` and `--strategy` are saved in `config.json` but change nothing.
+`--parallel` is accepted and ignored: it isn't saved.
+`MCPClient` in `mcp_client.py` is a placeholder for the planned Claude Code integration and
+isn't called anywhere.
 
 ## Development
 
-### Setup Development Environment
-
 ```bash
-# Install with dev dependencies
-pip install -e ".[dev]"
-
-# Or with uv
-uv pip install -e ".[dev]"
+uv venv && uv pip install -e ".[dev]"
+uv run pytest
+uv run ruff check src/
+uv run mypy src/
 ```
 
-### Run Tests
-
-```bash
-pytest tests/
-pytest --cov=claude_flowframe tests/
-```
-
-### Code Quality
-
-```bash
-# Format and lint
-ruff check src/
-ruff format src/
-
-# Type checking
-mypy src/
-```
-
-## Comparison with Claude-Flow
-
-| Feature | Claude-Flow | Claude FlowFrame |
-|---------|-------------|------------------|
-| Memory System | ✅ Vector DB + Semantic Search | ✅ Simple JSON key-value |
-| Agent Orchestration | ✅ 64 specialized agents | ✅ MCP Task delegation only |
-| Web UI | ✅ Full dashboard | ❌ CLI only |
-| MCP Tools | ✅ 100+ tools | ✅ Uses existing MCP servers |
-| Hooks System | ✅ Advanced workflows | ✅ Basic lifecycle callbacks |
-| Enterprise Features | ✅ Full suite | ❌ Minimal by design |
-| Learning/Training | ✅ Neural networks | ❌ None |
-| Installation Size | ~500MB | ~5MB |
-
-## License
-
-MIT
+The tests cover `MemoryManager` only. `ruff check` and `mypy` currently report findings
+(mainly `Optional[...]` style and one return type).
 
 ## Contributing
 
-Contributions welcome! Keep it minimal - the goal is to do less, not more.
+Issues and pull requests are welcome. The aim is to stay small. The obvious gaps are real
+agent spawning behind `swarm spawn`, and the hook issues listed above.
 
-1. Fork the repository
-2. Create a feature branch
-3. Make your changes (remember: keep it simple!)
-4. Submit a pull request
+## License
+
+MIT. See [LICENSE](LICENSE).
 
 ## Credits
 
-Inspired by [claude-flow](https://github.com/ruvnet/claude-flow) by Reuven Cohen, but stripped down to the essentials for workflow orchestration.
+Inspired by [claude-flow](https://github.com/ruvnet/claude-flow) by Reuven Cohen, cut down
+to a few commands.
