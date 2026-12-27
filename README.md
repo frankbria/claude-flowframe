@@ -71,9 +71,10 @@ runs `~/.claude-flowframe/hooks/<hook>.sh` if that file exists:
 
 ```bash
 mkdir -p ~/.claude-flowframe/hooks
-printf '#!/bin/bash\necho "starting $CLAUDE_FLOWFRAME_SESSION_ID" >> /tmp/flowframe.log\n' \
-  > ~/.claude-flowframe/hooks/pre-task.sh
-chmod +x ~/.claude-flowframe/hooks/pre-task.sh
+# noclobber makes the redirect fail instead of replacing a pre-task.sh you already have
+( set -o noclobber
+  printf '#!/bin/bash\necho "starting $CLAUDE_FLOWFRAME_SESSION_ID" >> /tmp/flowframe.log\n' \
+    > ~/.claude-flowframe/hooks/pre-task.sh ) && chmod +x ~/.claude-flowframe/hooks/pre-task.sh
 
 claude-flowframe hooks pre-task --description "Implement issue 123" --session-id issue-123
 ```
@@ -103,7 +104,8 @@ claude-flowframe swarm status --namespace NS [--json]
 These keep a swarm's configuration and status under `~/.claude-flowframe/swarms/<NS>/`.
 `spawn` writes one `task_<n>_<role>.txt` per role (marked `Status: pending`) and then sets
 the swarm's status to `completed`. It doesn't start Claude Code or any other agent.
-`--topology`, `--max-agents`, `--strategy` and `--parallel` are stored but change nothing.
+`--topology`, `--max-agents` and `--strategy` are saved in `config.json` but change nothing.
+`--parallel` is accepted and ignored: it isn't saved.
 `MCPClient` in `mcp_client.py` is a placeholder for the planned Claude Code integration and
 isn't called anywhere.
 
